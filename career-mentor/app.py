@@ -10,7 +10,7 @@ import json
 # Add parent directory to path
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
-from agent import CareerMentorAgent, RAGSystem, JobDescriptionParser, SkillGapAnalyzer, PracticeChallengeGenerator
+from agent import CareerMentorAgent, RAGSystem, JobDescriptionParser, SkillGapAnalyzer, PracticeChallengeGenerator, ResumeParser
 # Database disabled - using in-memory session state only
 # from database import Student, LearningPlan, ProgressRecord, PracticeSession, get_session
 import config
@@ -73,6 +73,8 @@ if 'gap_analyzer' not in st.session_state:
     st.session_state.gap_analyzer = SkillGapAnalyzer()
 if 'challenge_gen' not in st.session_state:
     st.session_state.challenge_gen = PracticeChallengeGenerator()
+if 'resume_parser' not in st.session_state:
+    st.session_state.resume_parser = ResumeParser()
 if 'student_profile' not in st.session_state:
     st.session_state.student_profile = None
 if 'parsed_jd' not in st.session_state:
@@ -81,6 +83,8 @@ if 'gap_analysis' not in st.session_state:
     st.session_state.gap_analysis = None
 if 'roadmap' not in st.session_state:
     st.session_state.roadmap = None
+if 'auto_filled' not in st.session_state:
+    st.session_state.auto_filled = {}
 
 
 def main():
@@ -176,26 +180,155 @@ def show_profile_setup():
     """Profile setup page"""
     st.header("Student Profile Setup")
     
+    # Resume Upload Section
+    st.subheader("📄 Upload Resume (Optional)")
+    st.write("Upload your resume to automatically extract all your information and skills.")
+    
+    col1, col2 = st.columns([2, 1])
+    
+    with col1:
+        resume_file = st.file_uploader(
+            "Choose a resume file",
+            type=["pdf", "docx", "txt"],
+            help="Supported formats: PDF, DOCX, TXT"
+        )
+    
+    with col2:
+        if resume_file is not None:
+            st.write("")  # Spacing
+            if st.button("📥 Extract from Resume", use_container_width=True):
+                with st.spinner("📋 Analyzing your resume..."):
+                    try:
+                        # Extract text based on file type
+                        if resume_file.type == "application/pdf":
+                            resume_text = st.session_state.resume_parser.extract_text_from_pdf(resume_file)
+                        elif resume_file.type == "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
+                            resume_text = st.session_state.resume_parser.extract_text_from_docx(resume_file)
+                        else:  # txt
+                            resume_text = resume_file.getvalue().decode("utf-8")
+                        
+                        if resume_text.strip():
+                            # Parse resume using AI
+                            resume_data = st.session_state.resume_parser.parse_resume(resume_text)
+                            
+                            # Store parsed resume in session and auto-fill profile
+                            st.session_state.resume_data = resume_data
+                            
+                            # Extract experience level from years or text
+                            extracted_experience = resume_data.get('experience_level', 'Mid (3-5 years)').lower()
+                            experience_mapping = {
+                                'entry': 'Entry Level',
+                                'junior': 'Junior (1-2 years)',
+                                'mid': 'Mid (3-5 years)',
+                                'senior': 'Senior (5+ years)',
+                                'lead': 'Senior (5+ years)'
+                            }
+                            mapped_experience = 'Mid (3-5 years)'
+                            for key, val in experience_mapping.items():
+                                if key in extracted_experience:
+                                    mapped_experience = val
+                                    break
+                            
+                            # Auto-populate session state with extracted data
+                            st.session_state.auto_filled = {
+                                'name': resume_data.get('name', '').strip(),
+                                'email': resume_data.get('email', '').strip(),
+                                'education': resume_data.get('summary', '').strip()[:100],
+                                'experience': mapped_experience,
+                                'current_role': ', '.join([exp.get('job_title', '') for exp in resume_data.get('experience', [])])[:100] if resume_data.get('experience') else '',
+                                'skills': ', '.join(resume_data.get('skills', [])),
+                                'hours_per_week': 10  # Default value
+                            }
+                            
+                            st.success("✅ Resume parsed successfully! Profile form auto-filled below.")
+                            
+                            # Display extracted summary
+                            with st.expander("📊 View Extracted Information", expanded=True):
+                                col_a, col_b = st.columns(2)
+                                with col_a:
+                                    if resume_data.get('name'):
+                                        st.write(f"**Name:** {resume_data['name']}")
+                                    if resume_data.get('email'):
+                                        st.write(f"**Email:** {resume_data['email']}")
+                                    if resume_data.get('phone'):
+                                        st.write(f"**Phone:** {resume_data['phone']}")
+                                    if resume_data.get('experience_level'):
+                                        st.write(f"**Experience Level:** {resume_data['experience_level']}")
+                                
+                                with col_b:
+                                    if resume_data.get('years_of_experience'):
+                                        st.write(f"**Years of Experience:** {resume_data['years_of_experience']}")
+                                    if resume_data.get('education'):
+                                        st.write(f"**Education:** {resume_data['education'][0].get('degree', 'N/A') if resume_data['education'] else 'N/A'}")
+                                
+                                # Display extracted skills
+                                st.write("**✨ Extracted Skills:**")
+                                if resume_data.get('skills'):
+                                    skills_html = "".join([f'<span class="skill-badge">{skill}</span>' for skill in resume_data['skills'][:15]])
+                                    st.markdown(skills_html, unsafe_allow_html=True)
+                                    if len(resume_data.get('skills', [])) > 15:
+                                        st.caption(f"... and {len(resume_data['skills']) - 15} more skills")
+                                
+                                # Display skills by category
+                                if resume_data.get('skills_categories'):
+                                    st.write("**Skills by Category:**")
+                                    categories = resume_data['skills_categories']
+                                    col_c1, col_c2 = st.columns(2)
+                                    
+                                    with col_c1:
+                                        if categories.get('programming_languages'):
+                                            st.write("**Programming Languages:**", ", ".join(categories['programming_languages']))
+                                        if categories.get('frameworks_libraries'):
+                                            st.write("**Frameworks & Libraries:**", ", ".join(categories['frameworks_libraries']))
+                                    
+                                    with col_c2:
+                                        if categories.get('tools_platforms'):
+                                            st.write("**Tools & Platforms:**", ", ".join(categories['tools_platforms']))
+                                        if categories.get('soft_skills'):
+                                            st.write("**Soft Skills:**", ", ".join(categories['soft_skills']))
+                        else:
+                            st.error("❌ Could not extract text from the resume. Please try another file.")
+                    
+                    except Exception as e:
+                        st.error(f"❌ Error processing resume: {str(e)}")
+    
+    st.divider()
+    
+    # Auto-filled Profile Form
+    st.subheader("📝 Your Profile")
+    
     with st.form("profile_form"):
         col1, col2 = st.columns(2)
         
+        # Get default values from auto-filled data or session
+        default_name = st.session_state.auto_filled.get('name', '') if hasattr(st.session_state, 'auto_filled') else ""
+        default_email = st.session_state.auto_filled.get('email', '') if hasattr(st.session_state, 'auto_filled') else ""
+        default_education = st.session_state.auto_filled.get('education', '') if hasattr(st.session_state, 'auto_filled') else ""
+        default_experience = st.session_state.auto_filled.get('experience', 'Mid (3-5 years)') if hasattr(st.session_state, 'auto_filled') else 'Mid (3-5 years)'
+        default_current_role = st.session_state.auto_filled.get('current_role', '') if hasattr(st.session_state, 'auto_filled') else ""
+        default_hours = st.session_state.auto_filled.get('hours_per_week', 10) if hasattr(st.session_state, 'auto_filled') else 10
+        default_skills = st.session_state.auto_filled.get('skills', '') if hasattr(st.session_state, 'auto_filled') else ""
+        
         with col1:
-            name = st.text_input("Full Name *", placeholder="John Doe")
-            email = st.text_input("Email", placeholder="john@example.com")
-            education = st.text_input("Education", placeholder="B.S. Computer Science")
-            experience = st.selectbox("Experience Level", ["Entry Level", "Junior (1-2 years)", "Mid (3-5 years)", "Senior (5+ years)"])
+            name = st.text_input("Full Name *", value=default_name, placeholder="John Doe")
+            email = st.text_input("Email", value=default_email, placeholder="john@example.com")
+            education = st.text_input("Education", value=default_education, placeholder="B.S. Computer Science")
+            experience = st.selectbox("Experience Level", ["Entry Level", "Junior (1-2 years)", "Mid (3-5 years)", "Senior (5+ years)"], 
+                                     index=["Entry Level", "Junior (1-2 years)", "Mid (3-5 years)", "Senior (5+ years)"].index(default_experience) if default_experience in ["Entry Level", "Junior (1-2 years)", "Mid (3-5 years)", "Senior (5+ years)"] else 2)
         
         with col2:
-            current_role = st.text_input("Current Role", placeholder="Student / Software Developer")
-            hours_per_week = st.slider("Available Hours per Week", 5, 40, 10)
+            current_role = st.text_input("Current Role", value=default_current_role, placeholder="Student / Software Developer")
+            hours_per_week = st.slider("Available Hours per Week", 5, 40, default_hours)
         
         st.subheader("Your Skills")
         st.write("Enter your current skills (comma-separated)")
         skills_input = st.text_area(
             "Skills",
+            value=default_skills,
             placeholder="Python, JavaScript, SQL, Git, Problem Solving, Communication",
             height=100
         )
+
         
         st.subheader("Career Interests")
         interests_input = st.text_area(

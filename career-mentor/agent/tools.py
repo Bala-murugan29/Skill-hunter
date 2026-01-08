@@ -350,3 +350,192 @@ class PracticeChallengeGenerator:
         except Exception as e:
             print(f"Error generating system design prompt: {e}")
             return {}
+
+
+class ResumeParser:
+    """Extract skills and information from resume documents"""
+    
+    def __init__(self):
+        self.client = client
+        self.model_name = config.MODEL_NAME
+    
+    def extract_text_from_pdf(self, pdf_file) -> str:
+        """Extract text content from PDF file"""
+        try:
+            from PyPDF2 import PdfReader
+            pdf_reader = PdfReader(pdf_file)
+            text = ""
+            for page in pdf_reader.pages:
+                text += page.extract_text()
+            return text
+        except Exception as e:
+            print(f"Error extracting text from PDF: {e}")
+            return ""
+    
+    def extract_text_from_docx(self, docx_file) -> str:
+        """Extract text content from DOCX file"""
+        try:
+            from docx import Document
+            doc = Document(docx_file)
+            text = ""
+            for paragraph in doc.paragraphs:
+                text += paragraph.text + "\n"
+            return text
+        except Exception as e:
+            print(f"Error extracting text from DOCX: {e}")
+            return ""
+    
+    def parse_resume(self, resume_text: str) -> Dict[str, any]:
+        """
+        Parse resume text and extract structured information
+        Returns: name, email, phone, skills, experience, education
+        """
+        prompt = f"""
+        Parse this resume and extract structured information.
+        
+        Resume Text:
+        {resume_text}
+        
+        Extract and return JSON with:
+        {{
+            "name": str,
+            "email": str (if found),
+            "phone": str (if found),
+            "summary": str (professional summary if available),
+            "skills": [str] (all technical and soft skills mentioned),
+            "skills_categories": {{
+                "programming_languages": [str],
+                "frameworks_libraries": [str],
+                "tools_platforms": [str],
+                "soft_skills": [str],
+                "domain_expertise": [str]
+            }},
+            "experience": [
+                {{
+                    "job_title": str,
+                    "company": str,
+                    "duration": str,
+                    "description": str,
+                    "key_accomplishments": [str]
+                }}
+            ],
+            "education": [
+                {{
+                    "degree": str,
+                    "field": str,
+                    "institution": str,
+                    "graduation_year": str
+                }}
+            ],
+            "certifications": [str] (if any),
+            "experience_level": "entry|junior|mid|senior|lead",
+            "years_of_experience": float,
+            "key_strengths": [str]
+        }}
+        
+        Be thorough in extracting all skills mentioned in the resume.
+        Categorize skills appropriately.
+        Calculate years of experience from dates if available.
+        """
+        
+        try:
+            response = self.client.create_chat_completion(
+                model=self.model_name,
+                max_tokens=2048,
+                messages=[{"role": "user", "content": prompt}]
+            )
+            text = response.choices[0].message.content if response.choices else ""
+            
+            # Clean JSON from markdown
+            if "```json" in text:
+                text = text.split("```json")[1].split("```")[0]
+            elif "```" in text:
+                text = text.split("```")[1].split("```")[0]
+            
+            parsed_resume = json.loads(text)
+            return parsed_resume
+            
+        except Exception as e:
+            print(f"Error parsing resume: {e}")
+            return self._fallback_parse(resume_text)
+    
+    def _fallback_parse(self, resume_text: str) -> Dict:
+        """Simple fallback resume parsing"""
+        # Extract basic information using keyword matching
+        import re
+        
+        # Try to extract name - usually the first line or near the top
+        lines = resume_text.strip().split('\n')
+        name = ""
+        
+        # Filter empty lines and get the first non-empty line as potential name
+        non_empty_lines = [line.strip() for line in lines if line.strip()]
+        
+        if non_empty_lines:
+            # First line is often the name
+            potential_name = non_empty_lines[0]
+            # Check if it looks like a name (not an email, phone, or URL)
+            if not any(char in potential_name for char in ['@', 'http', 'www', '(', ')', '+']) and len(potential_name) < 100:
+                name = potential_name
+            else:
+                # Try to find a name pattern: Capital Letter Capital Letter
+                for line in non_empty_lines[:10]:
+                    # Check for pattern like "John Doe" or similar
+                    if re.match(r'^[A-Z][a-z]+ [A-Z][a-z]+', line):
+                        name = line
+                        break
+        
+        # Try to extract email
+        email_match = re.search(r'[\w\.-]+@[\w\.-]+\.\w+', resume_text)
+        email = email_match.group(0) if email_match else ""
+        
+        # Try to extract phone
+        phone_match = re.search(r'\+?[\d\s\-\(\)]{10,}', resume_text)
+        phone = phone_match.group(0) if phone_match else ""
+        
+        # Try to extract summary from common header patterns
+        summary = ""
+        summary_patterns = ['summary', 'objective', 'professional summary', 'about']
+        for pattern in summary_patterns:
+            if pattern.lower() in resume_text.lower():
+                # Find the position and extract a few lines after it
+                idx = resume_text.lower().find(pattern.lower())
+                after_pattern = resume_text[idx + len(pattern):idx + 300]
+                lines_after = [l.strip() for l in after_pattern.split('\n') if l.strip()]
+                if lines_after:
+                    summary = lines_after[0][:200]
+                break
+        
+        # Common skills to look for
+        common_skills = [
+            "python", "java", "javascript", "typescript", "c++", "c#", "ruby", "php", "swift", "kotlin",
+            "react", "angular", "vue", "node.js", "django", "flask", "spring", "fastapi",
+            "sql", "mongodb", "postgresql", "mysql", "redis", "cassandra",
+            "aws", "azure", "gcp", "docker", "kubernetes", "jenkins", "git",
+            "machine learning", "deep learning", "nlp", "computer vision", "data analysis", "data science",
+            "communication", "leadership", "teamwork", "problem solving", "analytical", "creative"
+        ]
+        
+        resume_lower = resume_text.lower()
+        found_skills = [skill for skill in common_skills if skill in resume_lower]
+        
+        return {
+            "name": name if name else "Resume Candidate",
+            "email": email,
+            "phone": phone,
+            "summary": summary,
+            "skills": found_skills,
+            "skills_categories": {
+                "programming_languages": [s for s in found_skills if s in ["python", "java", "javascript", "typescript", "c++", "c#", "ruby", "php"]],
+                "frameworks_libraries": [s for s in found_skills if s in ["react", "angular", "vue", "node.js", "django", "flask"]],
+                "tools_platforms": [s for s in found_skills if s in ["docker", "kubernetes", "aws", "azure", "gcp"]],
+                "soft_skills": [s for s in found_skills if s in ["communication", "leadership", "teamwork"]],
+                "domain_expertise": []
+            },
+            "experience": [],
+            "education": [],
+            "certifications": [],
+            "experience_level": "mid",
+            "years_of_experience": 0,
+            "key_strengths": found_skills[:5]
+        }
